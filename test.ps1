@@ -1,6 +1,8 @@
 param(
     [string]$NativeRoot = (Join-Path $env:LOCALAPPDATA 'osulazer/current'),
-    [string]$NativeHost
+    [string]$NativeHost,
+    # Later stock clients that the same DLL has to run in, for example an extracted full package.
+    [string[]]$NewerNativeRoot = @()
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -28,13 +30,20 @@ $proofAuthRoot = Join-Path $proofOutput ('data-transfiguration-proof-auth-' + [G
 Invoke-ProofCommand 'dotnet' @('run','--project',(Join-Path $proofRoot 'auth-tests/AuthConfigProof.csproj'),'-c','Release','--no-restore','--',$proofAuthRoot)
 & (Join-Path $proofRoot 'build.ps1') -NativeRoot $proofNative
 Invoke-ProofCommand 'dotnet' @('build',(Join-Path $proofRoot 'Transfiguration.csproj'),'-c','Fixture','-p:Fixture=true',"-p:NativeRoot=$proofNative",'--nologo')
-$proofRuntime = Join-Path $proofOutput 'runtime-10.0.12'
-Invoke-ProofCommand 'dotnet' @('publish',(Join-Path $proofRoot 'tests/Proof.csproj'),'-c','Release','-r','win-x64','--self-contained','true','-p:UseAppHost=true','-p:RuntimeFrameworkVersion=10.0.12',"-p:NativeRoot=$proofNative",'-o',$proofRuntime,'--nologo')
+$proofRuntime = Join-Path $proofOutput 'runtime-10.0.16'
+Invoke-ProofCommand 'dotnet' @('publish',(Join-Path $proofRoot 'tests/Proof.csproj'),'-c','Release','-r','win-x64','--self-contained','true','-p:UseAppHost=true','-p:RuntimeFrameworkVersion=10.0.16',"-p:NativeRoot=$proofNative",'-o',$proofRuntime,'--nologo')
 $proofExe = Join-Path $proofRuntime 'Transfiguration.Proof.exe'
 $proofFixture = Join-Path $proofRoot 'bin/Fixture/net10.0/osu.Game.Rulesets.Transfiguration.dll'
 $proofProduction = Join-Path $proofRoot 'artifacts/osu.Game.Rulesets.Transfiguration.dll'
 Invoke-ProofCommand $proofExe @('--policy',$proofProduction)
-Invoke-ProofCommand $proofExe @($proofFixture,$proofNative,(Join-Path $proofOutput 'data-transfiguration-proof-native'))
+foreach ($proofClient in @($proofNative) + @($NewerNativeRoot | ForEach-Object { [IO.Path]::GetFullPath($_) })) {
+    Write-Output "Client: $proofClient"
+    Invoke-ProofCommand $proofExe @($proofFixture,$proofClient,(Join-Path $proofOutput 'data-transfiguration-proof-native'))
+    # Starts the stock game headless with the DLL in its rulesets folder: no window, no player data.
+    foreach ($proofCase in 'connected','none','invalid','incompatible') {
+        Invoke-ProofCommand $proofExe @('--standalone',$proofFixture,$proofClient,(Join-Path $proofOutput 'data-transfiguration-proof-standalone'),$proofCase)
+    }
+}
 foreach ($proofCase in 'nonce','ready-path','ready-exists','relative','unc','overlap') {
     Invoke-ProofCommand $proofExe @('--reject',$proofFixture,$proofNative,(Join-Path $proofOutput 'data-transfiguration-proof-reject'),$proofCase)
 }

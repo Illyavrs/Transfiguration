@@ -2,7 +2,6 @@ using System.Net.Http;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.Loader;
-using System.Security.Cryptography;
 using System.Text.Json;
 using HarmonyLib;
 
@@ -20,6 +19,8 @@ internal static class Guard
     private static Assembly framework = null!;
     private static Assembly desktop = null!;
     private static Harmony harmony = null!;
+    // Features that this lazer version no longer supports. They are switched off, never fatal.
+    internal static readonly List<string> SkippedFeatures = new();
 
     internal static void Initialize()
     {
@@ -50,15 +51,21 @@ internal static class Guard
             harmony = new Harmony(owner);
             SafeStartupDiagnostic.Checkpoint(StartupStage.Contracts);
             verifyContracts();
+            AccountConfigIsolation.VerifyContracts(dataRoot);
             SafeStartupDiagnostic.Checkpoint(StartupStage.NetworkGuards);
             installNetworkGuards();
             SafeStartupDiagnostic.Checkpoint(StartupStage.ClientGuards);
-            installClientGuards();
+            installLibraryGuards();
+            installAccountGuards();
+            optional("startup progress", () =>
+            {
+                ClientStartupProgress.VerifyContracts(desktop, framework);
+                ClientStartupProgress.Install(patch);
+            });
             SafeStartupDiagnostic.Checkpoint(StartupStage.RelaxGuards);
-            installRelaxGuards();
+            installSharedFeatures();
             SafeStartupDiagnostic.Checkpoint(StartupStage.Ready);
-            foreach (var method in patched)
-                if (Harmony.GetPatchInfo(method)?.Owners.Contains(owner) != true) fail("patch_not_installed");
+            requireInstalled();
             LaunchState.Active = true;
             using var readyStream = new FileStream(readyFile, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
             JsonSerializer.Serialize(readyStream, new
@@ -75,6 +82,67 @@ internal static class Guard
             });
             readyStream.Flush(flushToDisk: true);
         }
+    }
+
+    // The DLL was loaded by the game itself. The library, updater and window belong to the stock
+    // client here; only the server, its account and its network destinations are replaced.
+    internal static void InitializeStandalone()
+    {
+        lock (gate)
+        {
+            game = typeof(osu.Game.OsuGameBase).Assembly;
+            framework = typeof(osu.Framework.Host).Assembly;
+            harmony = new Harmony(owner);
+            verifyContracts();
+            AccountConfigIsolation.VerifyContracts(string.Empty);
+            installNetworkGuards();
+            patch(method(type(game, "osu.Game.OsuGameBase"), "CreateEndpoints"), "EndpointsPrefix");
+            patch(AccountConfigIsolation.SafeWriteStream, "SafeWritePrefix", typeof(AccountConfigIsolation));
+            installSaveGuards();
+            patch(AccountConfigIsolation.ApiConstructor, "StandaloneApiConstructorPrefix", typeof(AccountConfigIsolation));
+            installSharedFeatures();
+            requireInstalled();
+#if ILLYAVERSE_FIXTURE
+            // Proves that a failure at the very last step still leaves an untouched official client.
+            if (Environment.GetEnvironmentVariable("ILLYAVERSE_FIXTURE_INCOMPATIBLE") == "1") fail("patch_not_installed");
+#endif
+            LaunchState.Active = true;
+        }
+    }
+
+    internal static void Uninstall()
+    {
+        lock (gate)
+        {
+            foreach (var id in patched.SelectMany(target => Harmony.GetPatchInfo(target)?.Owners ?? []).Where(owned).Distinct().ToArray())
+                new Harmony(id).UnpatchAll(id);
+            patched.Clear();
+        }
+    }
+
+    private static bool owned(string id) => id == owner || id.StartsWith(owner + "/", StringComparison.Ordinal);
+
+    private static void requireInstalled()
+    {
+        foreach (var method in patched)
+            if (Harmony.GetPatchInfo(method)?.Owners.Any(owned) != true) fail("patch_not_installed");
+    }
+
+    // A feature is installed completely or not at all. Its own Harmony identity makes the removal
+    // exact, so an upstream change to one screen costs that feature and not the connection.
+    private static void optional(string feature, Action install)
+    {
+        var outer = harmony;
+        var first = patched.Count;
+        harmony = new Harmony(owner + "/" + feature);
+        try { install(); }
+        catch (Exception)
+        {
+            harmony.UnpatchAll(harmony.Id);
+            patched.RemoveRange(first, patched.Count - first);
+            SkippedFeatures.Add(feature);
+        }
+        finally { harmony = outer; }
     }
 
     private static string required(string key, string code) => Environment.GetEnvironmentVariable(key) is { Length: > 0 } value
@@ -155,47 +223,21 @@ internal static class Guard
 
     private static void verifyContracts()
     {
-        // This allowlist is updated only after the isolated contract and transport proofs pass.
-        var profile = ClientProfile.Current;
-        // Kaleidoscope sets the flag only after the player accepted the risk of an untested lazer release.
-        // That waives the exact release identity of the three client assemblies alone: the runtime and
-        // network assemblies, the structural contracts below and every guard stay mandatory.
-        var riskAccepted = Environment.GetEnvironmentVariable("ILLYAVERSE_LAZER_ACCEPT_RISK") == "1";
-        if (!riskAccepted)
-        {
-            requireAssembly(game, ClientProfile.GameVersion, profile.GameSha256);
-            requireAssembly(framework, ClientProfile.FrameworkVersion, profile.FrameworkSha256);
-            requireAssembly(desktop, ClientProfile.EntryVersion, profile.EntrySha256);
-        }
-        requireAssembly(typeof(SocketsHttpHandler).Assembly, ClientProfile.NetworkVersion, profile.HttpSha256);
-        requireAssembly(typeof(ClientWebSocket).Assembly, ClientProfile.NetworkVersion, profile.WebSocketsSha256);
-        if (Environment.Version != new Version(10, 0, 12)) fail("runtime_version_unverified");
-        var apiVersion = type(game, "osu.Game.Rulesets.Ruleset").GetField("CURRENT_RULESET_API_VERSION", BindingFlags.Public | BindingFlags.Static)?.GetRawConstantValue();
-        if (!Equals(apiVersion, "2026.818.0")) fail("ruleset_api_incompatible");
+        // Structural checks only. Release numbers, file hashes and runtime patch versions say nothing
+        // about whether the members below still exist, and pinning them broke every client update.
         var endpoint = type(game, "osu.Game.Online.EndpointConfiguration");
-        foreach (var property in new[] { "APIUrl", "WebsiteUrl", "APIClientID", "APIClientSecret", "SpectatorUrl", "MultiplayerUrl", "MetadataUrl", "BeatmapSubmissionServiceUrl", "LivenessProbeUrl" })
+        foreach (var property in new[] { "APIUrl", "WebsiteUrl", "APIClientID", "APIClientSecret", "SpectatorUrl", "MultiplayerUrl", "MetadataUrl" })
         {
             var value = endpoint.GetProperty(property);
             if (value?.PropertyType != typeof(string) || value.SetMethod?.IsPublic != true) fail("endpoint_contract_incompatible");
         }
         if (method(type(game, "osu.Game.OsuGameBase"), "CreateEndpoints").ReturnType != endpoint) fail("endpoint_factory_incompatible");
-        _ = method(type(framework, "osu.Framework.Host"), "GetSuitableDesktopHost", typeof(string), type(framework, "osu.Framework.HostOptions"));
-        _ = method(type(framework, "osu.Framework.Platform.DesktopGameHost"), "GetDefaultGameStorage");
-        if (method(type(framework, "osu.Framework.Platform.DesktopGameHost"), "OpenUrlExternally", typeof(string)).ReturnType != typeof(void))
-            fail("browser_contract_incompatible");
-        _ = method(type(desktop, "osu.Desktop.OsuGameDesktop"), "GetStorageForStableInstall");
-        _ = typeof(osu.Game.Rulesets.Transfiguration.BridgeRuleset).GetMethods();
-        AccountConfigIsolation.VerifyContracts(dataRoot);
-        SessionLogout.VerifyContracts(game);
-        SessionWelcome.VerifyContracts();
-        RelaxContext.VerifyContracts();
-        ClientStartupProgress.VerifyContracts(desktop, framework);
     }
 
     private static void installRelaxGuards()
     {
-        var api = type(game, "osu.Game.Online.API.APIAccess");
-        patch(api.GetConstructor([type(game, "osu.Game.OsuGameBase"), type(game, "osu.Game.Configuration.OsuConfigManager"), type(game, "osu.Game.Online.EndpointConfiguration"), typeof(string)])!, "CapturePrefix", typeof(RelaxContext));
+        RelaxContext.VerifyContracts();
+        patch(AccountConfigIsolation.ApiConstructor, "CapturePrefix", typeof(RelaxContext));
         var request = type(game, "osu.Game.Online.API.APIRequest");
         patch(request.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null, Type.EmptyTypes, null)!, "RequestConstructorPrefix", typeof(RelaxContext));
         patch(request.GetProperty("Uri", BindingFlags.Instance | BindingFlags.NonPublic)!.GetMethod!, "UriPostfix", typeof(RelaxContext), postfix: true);
@@ -210,13 +252,6 @@ internal static class Guard
         patch(method(statistics, "RefetchStatistics", type(game, "osu.Game.Rulesets.RulesetInfo"), typeof(Action<>).MakeGenericType(type(game, "osu.Game.Online.UserStatisticsUpdate"))), "StatisticsRefetchPrefix", typeof(RelaxContext));
     }
 
-    private static void requireAssembly(Assembly assembly, string version, string sha256)
-    {
-        if (assembly.GetName().Version?.ToString() != version) fail("client_version_unverified");
-        using var stream = File.OpenRead(assembly.Location);
-        if (Convert.ToHexString(SHA256.HashData(stream)) != sha256) fail("client_assembly_unverified");
-    }
-
     private static void installNetworkGuards()
     {
         patch(typeof(SocketsHttpHandler).GetConstructor(Type.EmptyTypes)!, "SocketsHandlerPostfix", typeof(NetworkPolicy), postfix: true);
@@ -225,22 +260,49 @@ internal static class Guard
         patch(method(typeof(SocketsHttpHandler), "SendAsync", typeof(HttpRequestMessage), typeof(CancellationToken)), "HttpSendPrefix", typeof(NetworkPolicy));
         patch(method(typeof(ClientWebSocket), "ConnectAsync", typeof(Uri), typeof(CancellationToken)), "SocketConnectPrefix", typeof(NetworkPolicy));
         patch(method(typeof(ClientWebSocket), "ConnectAsync", typeof(Uri), typeof(HttpMessageInvoker), typeof(CancellationToken)), "SocketConnectPrefix", typeof(NetworkPolicy));
-        patch(method(type(game, "osu.Game.Online.TrustedDomainOnlineStore"), "GetLookupUrl", typeof(string)), "ResourcePrefix", typeof(NetworkPolicy));
     }
 
-    private static void installClientGuards()
+    private static void installSharedFeatures()
+    {
+        // Without this lookup official artwork addresses reach the destination guard and are refused there.
+        optional("previews", () => patch(method(type(game, "osu.Game.Online.TrustedDomainOnlineStore"), "GetLookupUrl", typeof(string)), "ResourcePrefix", typeof(NetworkPolicy)));
+        optional("website links", () => patch(method(type(framework, "osu.Framework.Platform.DesktopGameHost"), "OpenUrlExternally", typeof(string)), "ExternalUrlPrefix"));
+        optional("relax boards", installRelaxGuards);
+        optional("welcome message", () =>
+        {
+            SessionWelcome.VerifyContracts();
+            SessionWelcome.Install(harmony, AccountConfigIsolation.ApiConstructor);
+        });
+        optional("remote sign-out", () =>
+        {
+            SessionLogout.VerifyContracts(game);
+            SessionLogout.Install(harmony, patched.Add);
+        });
+    }
+
+    private static void installLibraryGuards()
     {
         patch(method(type(game, "osu.Game.OsuGameBase"), "CreateEndpoints"), "EndpointsPrefix");
-        patch(method(type(framework, "osu.Framework.Host"), "GetSuitableDesktopHost", typeof(string), type(framework, "osu.Framework.HostOptions")), "HostPrefix");
         patch(method(type(framework, "osu.Framework.Platform.DesktopGameHost"), "GetDefaultGameStorage"), "StoragePrefix");
-        patch(method(type(desktop, "osu.Desktop.OsuGameDesktop"), "GetStorageForStableInstall"), "NoStablePrefix");
-        patch(method(type(game, "osu.Game.Rulesets.RulesetStore"), "addRuleset", typeof(Assembly)), "RulesetAssemblyPrefix");
-        patch(method(type(framework, "osu.Framework.Platform.DesktopGameHost"), "OpenUrlExternally", typeof(string)), "ExternalUrlPrefix");
         var storage = type(game, "osu.Game.IO.OsuStorage");
-        patch(storage.GetProperty("CustomStoragePath")!.GetMethod!, "NoCustomPathPrefix");
-        patch(method(storage, "TryChangeToCustomStorage", typeof(osu.Game.IO.OsuStorageError).MakeByRefType()), "NoCustomStoragePrefix");
-        patch(method(storage, "ChangeDataPath", typeof(string)), "FixedDataPathPrefix");
-        patch(method(type(game, "osu.Game.OsuGameBase"), "MigrateUserData", typeof(string)), "NoMigrationPrefix");
+        patch((storage.GetProperty("CustomStoragePath")?.GetMethod ?? throw new MissingMethodException(storage.FullName, "CustomStoragePath")), "NoCustomPathPrefix");
+        optional("separate window", () => patch(method(type(framework, "osu.Framework.Host"), "GetSuitableDesktopHost", typeof(string), type(framework, "osu.Framework.HostOptions")), "HostPrefix"));
+        optional("stable import lock", () => patch(method(type(desktop, "osu.Desktop.OsuGameDesktop"), "GetStorageForStableInstall"), "NoStablePrefix"));
+        optional("ruleset entry", () =>
+        {
+            patch(method(type(game, "osu.Game.Rulesets.RulesetStore"), "addRuleset", typeof(Assembly)), "RulesetAssemblyPrefix");
+            patch(method(type(game, "osu.Game.Rulesets.RulesetStore"), "loadRulesetFromFile", typeof(string)), "RulesetFilePrefix");
+        });
+        optional("library lock", () =>
+        {
+            patch(method(storage, "TryChangeToCustomStorage", typeof(osu.Game.IO.OsuStorageError).MakeByRefType()), "NoCustomStoragePrefix");
+            patch(method(storage, "ChangeDataPath", typeof(string)), "FixedDataPathPrefix");
+            patch(method(type(game, "osu.Game.OsuGameBase"), "MigrateUserData", typeof(string)), "NoMigrationPrefix");
+        });
+    }
+
+    private static void installAccountGuards()
+    {
         // Install the stream interception before Harmony compiles native config
         // methods that could otherwise inline the small safe-write factory.
         patch(AccountConfigIsolation.ReadStream, "ReadStreamPrefix", typeof(AccountConfigIsolation));
@@ -249,15 +311,19 @@ internal static class Guard
         patch(AccountConfigIsolation.ConfigConstructor, "ConfigConstructorPostfix", typeof(AccountConfigIsolation), postfix: true);
         patch(AccountConfigIsolation.PerformLoad, "LoadPrefix", typeof(AccountConfigIsolation));
         patchFinalizer(AccountConfigIsolation.PerformLoad, "ScopeFinalizer", typeof(AccountConfigIsolation));
+        installSaveGuards();
+        patch(AccountConfigIsolation.ApiConstructor, "ApiConstructorPrefix", typeof(AccountConfigIsolation));
+    }
+
+    private static void installSaveGuards()
+    {
         patch(AccountConfigIsolation.PerformSave, "SavePrefix", typeof(AccountConfigIsolation));
         patch(AccountConfigIsolation.PerformSave, "SavePostfix", typeof(AccountConfigIsolation), postfix: true);
         patchFinalizer(AccountConfigIsolation.PerformSave, "ScopeFinalizer", typeof(AccountConfigIsolation));
-        patch(AccountConfigIsolation.ApiConstructor, "ApiConstructorPrefix", typeof(AccountConfigIsolation));
-        SessionWelcome.Install(harmony, AccountConfigIsolation.ApiConstructor);
-        ClientStartupProgress.Install(patch);
-        SessionLogout.Install(harmony, patched.Add);
     }
 
+    // A new configuration leaves every address that is not listed here empty, including ones that a
+    // later client adds, so an unknown service can never fall back to its official host.
     private static bool EndpointsPrefix(ref object __result)
     {
         var endpoint = Activator.CreateInstance(type(game, "osu.Game.Online.EndpointConfiguration"))!;
@@ -268,19 +334,17 @@ internal static class Guard
         set(endpoint, "SpectatorUrl", NetworkPolicy.Hubs + "/spectator");
         set(endpoint, "MultiplayerUrl", NetworkPolicy.Hubs + "/multiplayer");
         set(endpoint, "MetadataUrl", NetworkPolicy.Hubs + "/metadata");
-        set(endpoint, "BeatmapSubmissionServiceUrl", null);
-        set(endpoint, "LivenessProbeUrl", null);
         __result = endpoint;
         return false;
     }
 
     private static void set(object target, string name, object? value) => target.GetType().GetProperty(name)!.SetValue(target, value);
 
-    private static void HostPrefix(ref string gameName, ref object hostOptions)
+    private static void HostPrefix(ref object __1)
     {
-        hostOptions ??= Activator.CreateInstance(type(framework, "osu.Framework.HostOptions"))!;
-        set(hostOptions, "IPCPipeName", "illyaverse-lazer");
-        set(hostOptions, "FriendlyGameName", "Illyaverse • osu!lazer");
+        __1 ??= Activator.CreateInstance(type(framework, "osu.Framework.HostOptions"))!;
+        set(__1, "IPCPipeName", "illyaverse-lazer");
+        set(__1, "FriendlyGameName", "Illyaverse • osu!lazer");
     }
 
     private static bool StoragePrefix(object __instance, ref object __result)
@@ -291,20 +355,25 @@ internal static class Guard
 
     private static bool NoStablePrefix(ref object? __result) { __result = null; return false; }
     private static bool NoCustomPathPrefix(ref string? __result) { __result = null; return false; }
-    private static bool NoCustomStoragePrefix(ref osu.Game.IO.OsuStorageError error, ref bool __result)
+    private static bool NoCustomStoragePrefix(ref osu.Game.IO.OsuStorageError __0, ref bool __result)
     {
-        error = osu.Game.IO.OsuStorageError.NotAccessible;
+        __0 = Enum.Parse<osu.Game.IO.OsuStorageError>("NotAccessible");
         __result = false;
         return false;
     }
     // Skip the entire write. Clearing newPath would still save shared storage.ini.
     private static bool FixedDataPathPrefix() => false;
     private static bool NoMigrationPrefix(ref bool __result) { __result = false; return false; }
-    private static bool RulesetAssemblyPrefix(Assembly assembly) => assembly != typeof(StartupHook).Assembly;
-    private static bool ExternalUrlPrefix(ref string url)
+    private static bool RulesetAssemblyPrefix(Assembly __0) => __0.GetName().Name != typeof(StartupHook).Assembly.GetName().Name;
+    // The player may also have installed the DLL by hand. This session already runs its own copy, and
+    // loading a second one would only make the game report a broken ruleset.
+    private static bool RulesetFilePrefix(string __0) => !string.Equals(Path.GetFileNameWithoutExtension(__0),
+        typeof(StartupHook).Assembly.GetName().Name, ClientAssemblyPath.Comparison);
+    private static bool ExternalUrlPrefix(ref string __0)
     {
-        if (!ExternalBrowserPolicy.TryResolve(url, out var resolved)) return false;
-        url = resolved;
+        // Outside a launcher session unrelated links keep opening as they do in the stock client.
+        if (!ExternalBrowserPolicy.TryResolve(__0, out var resolved)) return Standalone.Active;
+        __0 = resolved;
         return true;
     }
     private static void fail(string reason) => throw SafeStartupDiagnostic.Rejection(reason);

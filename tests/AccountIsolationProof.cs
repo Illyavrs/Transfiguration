@@ -114,18 +114,18 @@ internal static class AccountIsolationProof
                 require(ReferenceEquals(storageField.GetValue(config), storage)
                     && storage.GetFullPath("client.realm") == realmPath && storage.GetFullPath("files/proof-library-resource") == resourcePath,
                     "native config retains stock nested WrappedStorage forwarding to the existing effective library and resource paths");
-                precondition.Invoke(null, [config, fixedEndpoints]);
+                precondition.Invoke(null, [new object?[] { config, fixedEndpoints }]);
 
                 var unsafeConfig = (OsuConfigManager)RuntimeHelpers.GetUninitializedObject(typeof(OsuConfigManager));
                 storageField.SetValue(unsafeConfig, storage);
-                rejected(() => precondition.Invoke(null, [unsafeConfig, fixedEndpoints]), "config_not_isolated",
+                rejected(() => precondition.Invoke(null, [new object?[] { unsafeConfig, fixedEndpoints }]), "config_not_isolated",
                     "untracked config is rejected before API token reads or worker startup");
                 var workersBeforeRejection = pausedApiThreads;
                 rejected(() => _ = new APIAccess(game, unsafeConfig, (EndpointConfiguration)fixedEndpoints, "proof-version"),
                     "config_not_isolated", "actual patched API constructor rejects an untracked shared-storage config");
                 require(pausedApiThreads == workersBeforeRejection, "unsafe API constructor never reaches worker startup");
                 var officialEndpoints = new EndpointConfiguration();
-                rejected(() => precondition.Invoke(null, [config, officialEndpoints]), "api_config_not_private",
+                rejected(() => precondition.Invoke(null, [new object?[] { config, officialEndpoints }]), "api_config_not_private",
                     "official endpoint configuration is rejected before API construction");
 
                 using var api = new APIAccess(game, config, (EndpointConfiguration)fixedEndpoints, "proof-version");

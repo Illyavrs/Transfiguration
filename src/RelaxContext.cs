@@ -80,7 +80,7 @@ internal static class RelaxContext
         || request.GetType() == typeof(GetUserRequest) || request.GetType() == typeof(GetScoresRequest)
         || request.GetType() == typeof(GetUserScoresRequest) || request.GetType() == typeof(GetUserRankingsRequest);
 
-    private static void CapturePrefix(APIAccess __instance, OsuGameBase game) => capture(__instance, game);
+    private static void CapturePrefix(APIAccess __instance, object[] __args) => capture(__instance, __args.OfType<OsuGameBase>().Single());
 
     // Also used by the isolated proof with an unconstructed game shell and a fake API provider.
     private static void capture(IAPIProvider api, OsuGameBase game)

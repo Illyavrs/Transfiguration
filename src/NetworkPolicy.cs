@@ -7,6 +7,9 @@ namespace Illyaverse.Transfiguration;
 internal static class NetworkPolicy
 {
     internal const string EndpointEnvironmentName = "ILLYAVERSE_LAZER_SERVER_ENDPOINT";
+    // Set while the game itself loaded the DLL, without the launcher's process and file isolation.
+    internal static bool Standalone { get => standalone; set => standalone = value; }
+    private static volatile bool standalone;
     public const string ClientId = "illyaverse-local-client";
     public const string ClientSecret = "illyaverse-public-test-client";
 #if ILLYAVERSE_FIXTURE
@@ -25,13 +28,15 @@ internal static class NetworkPolicy
 
     // A launch selects one deployment. Later settings or environment changes
     // cannot redirect the authenticated client to another origin.
-    internal static void Initialize()
+    internal static void Initialize() => Select(null);
+
+    internal static void Select(string? selectedByPlayer)
     {
 #if !ILLYAVERSE_FIXTURE
         lock (endpointGate)
         {
             if (endpoint is not null) return;
-            var supplied = Environment.GetEnvironmentVariable(EndpointEnvironmentName);
+            var supplied = selectedByPlayer ?? Environment.GetEnvironmentVariable(EndpointEnvironmentName);
             if (string.IsNullOrEmpty(supplied)) throw SafeStartupDiagnostic.Rejection("server_endpoint_missing");
             var selected = DeploymentOrigin.Parse(supplied);
             Volatile.Write(ref endpoint, selected);
@@ -55,21 +60,34 @@ internal static class NetworkPolicy
     }
 
     // ClientWebSocket uses SocketsHttpHandler with the original ws/wss request URI.
-    internal static void HttpSendPrefix(SocketsHttpHandler __instance, HttpRequestMessage request)
+    internal static void HttpSendPrefix(SocketsHttpHandler __instance, HttpRequestMessage __0)
     {
+        var request = __0;
+        if (Standalone)
+        {
+            // Without the launcher the game still updates itself, and its downloader follows redirects.
+            if (updateSource(request.RequestUri)) return;
+            // A client created before this DLL loaded can still be corrected until its first request.
+            if (__instance.AllowAutoRedirect)
+                try { __instance.AllowAutoRedirect = false; } catch (InvalidOperationException) { }
+        }
         if (__instance.AllowAutoRedirect) throw new HttpRequestException("transfiguration_redirect_guard_invalid");
         Require(request.RequestUri, socket: request.RequestUri?.Scheme is "ws" or "wss");
     }
-    internal static void SocketConnectPrefix(Uri uri) => Require(uri, socket: true);
+    internal static void SocketConnectPrefix(Uri __0) => Require(__0, socket: true);
     internal static void SocketsHandlerPostfix(SocketsHttpHandler __instance) => __instance.AllowAutoRedirect = false;
     internal static void HttpHandlerPostfix(HttpClientHandler __instance) => __instance.AllowAutoRedirect = false;
 
-    internal static bool ResourcePrefix(string url, ref string __result)
+    internal static bool ResourcePrefix(string __0, ref string __result)
     {
-        var lookup = previewLookup(url);
+        var lookup = previewLookup(__0);
         __result = Uri.TryCreate(lookup, UriKind.Absolute, out var uri) && Allows(uri) ? lookup! : string.Empty;
         return false;
     }
+
+    // Release metadata and packages of the official client; no account header is ever attached to them.
+    private static bool updateSource(Uri? uri) => uri is { IsAbsoluteUri: true, Scheme: "https", IsDefaultPort: true } && uri.UserInfo.Length == 0
+        && (uri.Host is "api.github.com" or "github.com" || uri.Host.EndsWith(".githubusercontent.com", StringComparison.Ordinal));
 
     private static string? previewLookup(string? url)
     {

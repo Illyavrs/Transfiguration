@@ -86,6 +86,8 @@
     "endpoint_bound_private_auth": "passed_source_linked_and_headless_real_config",
     "configurable_https_origin": "passed_source_linked",
     "private_credential_save_logout_remember_flags": "passed_headless_native_handlers_worker_intercepted",
+    "newer_stock_clients": "passed_headless_2026.1215.0_and_2026.1222.0",
+    "direct_ruleset_installation": "passed_headless_stock_game",
     "explicit_ui_current_session_revocation": "pending_human_test",
     "real_api_worker_refresh_and_login": "pending_human_test",
     "native_gui_and_login": "pending_human_test"

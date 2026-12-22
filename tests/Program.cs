@@ -52,6 +52,8 @@ internal static class Program
             return ProductionRelaxProof.Run(relaxProductionPath, relaxNativeRoot, relaxBoundReceipt);
         if (args is ["--production-logout-contracts", var logoutProductionPath, var logoutNativeRoot, var boundReceipt])
             return ProductionLogoutProof.Run(logoutProductionPath, logoutNativeRoot, boundReceipt);
+        if (args is ["--standalone", var standaloneBridge, var standaloneNative, var standaloneData, var standaloneScenario])
+            return await StandaloneProof.Run(standaloneBridge, standaloneNative, standaloneData, standaloneScenario);
         if (args is ["--policy", var productionPath]) return policy(productionPath);
         if (args is ["--reject", var fixturePath, var installation, var rejectionData, var scenario]) return rejection(fixturePath, installation, rejectionData, scenario);
         var accountOnly = args is ["--account-only", _, _, _];
@@ -170,16 +172,20 @@ internal static class Program
             }
 
             var guard = bridge.GetType("Illyaverse.Transfiguration.Guard", true)!;
-            require(((System.Collections.ICollection)guard.GetField("patched", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!).Count == 51, "installed guard registry includes destination, shared preferences, auth-only partition, RX request builders, explicit UI logout and observational startup progress contracts");
+            var skipped = (List<string>)guard.GetField("SkippedFeatures", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            require(skipped.Count == 0, "this client supports every optional feature" + (skipped.Count == 0 ? string.Empty : "; missing: " + string.Join(", ", skipped)));
+            require(((System.Collections.ICollection)guard.GetField("patched", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!).Count == 52, "installed guard registry includes destination, shared preferences, auth-only partition, RX request builders, explicit UI logout and observational startup progress contracts");
             var options = Activator.CreateInstance(framework.GetType("osu.Framework.HostOptions", true)!)!;
             options.GetType().GetProperty("PortableInstallation")!.SetValue(options, true);
-            object?[] hostArgs = ["osu", options];
+            object?[] hostArgs = [options];
             method(guard, "HostPrefix").Invoke(null, hostArgs);
-            require(hostArgs[0] as string == "osu" && property(options, "IPCPipeName") as string == "illyaverse-lazer", "stock game identity and independent private IPC are preserved");
+            require(ReferenceEquals(hostArgs[0], options) && property(options, "IPCPipeName") as string == "illyaverse-lazer", "stock game identity and independent private IPC are preserved");
             require(property(options, "PortableInstallation") is true, "portable host option is preserved while resolved library is fixed");
             object?[] storageArgs = [new FakeStorageHost(), null];
             require(method(guard, "StoragePrefix").Invoke(null, storageArgs) is false && storageArgs[1] as string == dataRoot, "storage override reuses exactly the launcher resolved existing library");
             require(method(guard, "RulesetAssemblyPrefix").Invoke(null, [bridge]) is false, "connection sentinel does not add a playable ruleset");
+            require(method(guard, "RulesetFilePrefix").Invoke(null, ["C:/data/rulesets/osu.Game.Rulesets.Transfiguration.dll"]) is false
+                && method(guard, "RulesetFilePrefix").Invoke(null, ["C:/data/rulesets/osu.Game.Rulesets.Sentakki.dll"]) is true, "a hand-installed copy is not loaded twice and other rulesets still load");
             var storageType = game.GetType("osu.Game.IO.OsuStorage", true)!;
             var storageShell = RuntimeHelpers.GetUninitializedObject(storageType);
             require(storageType.GetProperty("CustomStoragePath")!.GetValue(storageShell) is null, "already resolved custom storage cannot redirect the shared library again");

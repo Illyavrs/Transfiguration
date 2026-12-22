@@ -10,7 +10,7 @@ internal static class ProductionBrowserProof
 
     internal static int Run(string productionPath)
     {
-        if (Environment.Version != new Version(10, 0, 12)) throw new InvalidOperationException("Production browser proof requires the verified runtime");
+        if (Environment.Version.Major != 10) throw new InvalidOperationException("A .NET 10 runtime is required");
         if (!Path.IsPathFullyQualified(productionPath) || !File.Exists(productionPath)) throw new ArgumentException("An absolute production bridge path is required");
         var bridge = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(productionPath));
         var network = bridge.GetType("Illyaverse.Transfiguration.NetworkPolicy", true)!;

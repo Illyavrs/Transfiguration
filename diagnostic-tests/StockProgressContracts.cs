@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Runtime.Loader;
-using System.Security.Cryptography;
 using Illyaverse.Transfiguration;
 
 internal static class StockProgressContracts
@@ -9,9 +8,9 @@ internal static class StockProgressContracts
     // build can be checked on any host by naming its platform explicitly.
     internal static int Run(string installation, string? platform = null)
     {
-        var profile = platform switch
+        var linux = platform switch
         {
-            null => ClientProfile.Current, "windows-x64" => ClientProfile.Windows, "linux-x64" => ClientProfile.Linux,
+            null => !OperatingSystem.IsWindows(), "windows-x64" => false, "linux-x64" => true,
             _ => throw new ArgumentException("unknown platform")
         };
         var root = ClientAssemblyPath.Canonical(installation);
@@ -26,9 +25,7 @@ internal static class StockProgressContracts
         {
             var framework = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(root, "osu.Framework.dll"));
             var desktop = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(root, "osu!.dll"));
-            requireIdentity(framework, ClientProfile.FrameworkVersion, profile.FrameworkSha256);
-            requireIdentity(desktop, ClientProfile.EntryVersion, profile.EntrySha256);
-            ClientStartupProgress.VerifyContracts(desktop, framework, profile.Platform == "linux-x64");
+            ClientStartupProgress.VerifyContracts(desktop, framework, linux);
             var hooks = new List<(MethodBase Method, string Hook, bool Postfix)>();
             ClientStartupProgress.Install((method, hook, _, postfix) => hooks.Add((method, hook, postfix)));
             if (hooks.Count != 9 || hooks.Select(hook => hook.Method).Distinct().Count() != 9
@@ -41,7 +38,7 @@ internal static class StockProgressContracts
                 Console.WriteLine("PASS observational stock contract " + hook.Method.DeclaringType!.FullName + "." + hook.Method.Name
                     + (hook.Postfix ? " successful-return postfix" : " entry prefix"));
             }
-            Console.WriteLine($"PASS 9 exact hash/version-pinned {profile.Platform} startup progress contracts; metadata only, no original Main/GameHost/window/renderer/GPU/Realm/player data/network executed");
+            Console.WriteLine($"PASS 9 {(linux ? "linux-x64" : "windows-x64")} startup progress contracts; metadata only, no original Main/GameHost/window/renderer/GPU/Realm/player data/network executed");
             return 0;
         }
         catch
@@ -50,12 +47,5 @@ internal static class StockProgressContracts
             return 1;
         }
         finally { AssemblyLoadContext.Default.Resolving -= resolve; }
-    }
-
-    private static void requireIdentity(Assembly assembly, string version, string sha256)
-    {
-        if (assembly.GetName().Version?.ToString() != version) throw new InvalidOperationException();
-        using var stream = File.OpenRead(assembly.Location);
-        if (Convert.ToHexString(SHA256.HashData(stream)) != sha256) throw new InvalidOperationException();
     }
 }

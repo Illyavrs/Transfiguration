@@ -19,10 +19,11 @@ internal static class SessionWelcome
     private static readonly ConditionalWeakTable<APIAccess, SessionWelcomeState> sessions = new();
     private static ConstructorInfo apiConstructor = null!;
     private static MethodInfo schedule = null!;
+    private static readonly APIState online = Enum.Parse<APIState>("Online");
 
     internal static void VerifyContracts()
     {
-        apiConstructor = typeof(APIAccess).GetConstructor([typeof(OsuGameBase), typeof(OsuConfigManager), typeof(EndpointConfiguration), typeof(string)])!;
+        apiConstructor = AccountConfigIsolation.ApiConstructor;
         schedule = typeof(IAPIProvider).GetMethod("Schedule", instance)!;
         if (apiConstructor?.GetMethodBody() is null || schedule is null || schedule.IsStatic || schedule.ReturnType != typeof(void)
             || !schedule.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual([typeof(Action)])) reject();
@@ -68,7 +69,7 @@ internal static class SessionWelcome
     {
         if (!LaunchState.Active || !privateProvider(__instance)) return;
         var state = sessions.GetValue(__instance, api => new SessionWelcomeState(
-            () => LaunchState.Active && privateProvider(api) && api.State.Value == APIState.Online && api.LocalUser.Value is { Id: > 1 },
+            () => LaunchState.Active && privateProvider(api) && api.State.Value == online && api.LocalUser.Value is { Id: > 1 },
             () => api.PostNotification is not null,
             callback => schedule.Invoke(api, [callback]),
             callback => _ = defer(api, callback),

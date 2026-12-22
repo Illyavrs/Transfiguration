@@ -15,19 +15,31 @@ Transfiguration connects an existing official lazer installation to
 [Illyaverse](https://github.com/Illyavrs/Illyaverse) without rebuilding the game.
 Its implementation and guards are original.
 
-## Launch through Kaleidoscope
+## Two ways to use it
 
-[Kaleidoscope](https://github.com/Illyavrs/Kaleidoscope) loads the bridge through its
-native host before game startup, installs the DLL temporarily in `rulesets/`, and
-removes its owned plugin after exit. It adds no playable ruleset. Manual DLL
-installation does not provide the required startup guarantees.
+**Kaleidoscope.** [The launcher](https://github.com/Illyavrs/Kaleidoscope) loads the DLL
+from its own folder before the game starts and copies nothing into the game. The session
+connects to the server chosen in the launcher or stops; it never falls back.
 
-- **Fail closed:** unknown versions, mismatched hashes or failed required patches
-  abort startup. The one exception is a lazer release other than the pinned one that
-  the player explicitly accepted in Kaleidoscope: only the exact version and hash of
-  the three client assemblies is waived, while the runtime, network assemblies and
-  every structural contract and guard stay mandatory. HTTP/WebSocket guards fix one private HTTPS origin per launch,
-  refuse official fallback and foreign destinations, and retain TLS verification.
+**Direct installation, no launcher.**
+
+1. Put `osu.Game.Rulesets.Transfiguration.dll` in the `rulesets` folder of the osu! data
+   folder (osu! settings can open that folder).
+2. Start osu!lazer, search the settings for **Illyaverse** and enter the server address.
+3. Restart osu!lazer and sign in with the account of that server.
+
+The address is stored as `Server = https://…` in `illyaverse.ini` next to `game.ini`, and can
+be written with a text editor. An empty address, an invalid one or an osu! release that the
+DLL cannot protect starts an ordinary official session, and the settings page says so.
+Official sign-in data stays in `game.ini` and is never sent to the private server; an
+official session never receives private sign-in data. It adds no playable ruleset.
+
+- **Check structure, not versions:** the DLL inspects the members it needs in the running
+  client. If a required one is missing, no patch stays installed: a launcher session stops
+  and a direct installation plays on the official servers. Conveniences such as previews,
+  website links, Relax boards or the welcome message are switched off one by one instead.
+  HTTP/WebSocket guards fix one private HTTPS origin per start, refuse other destinations
+  and retain TLS verification. A direct installation also permits osu!'s own GitHub update check.
 - **Isolate accounts:** private credentials use `auth.illyaverse.json`, partitioned
   by server origin. Shared `game.ini` preserves official account lines and gameplay
   preferences.
@@ -42,16 +54,20 @@ and the [protocol contract](https://github.com/Illyavrs/Illyaverse/blob/main/doc
 
 ## Compatibility and verification
 
-[`compatibility.json`](compatibility.json) pins exact assembly hashes and method contracts.
+Any later lazer release may be used. [`compatibility.json`](compatibility.json) records the
+build that the DLL is compiled against, which must be the **oldest** supported client: .NET
+refuses a DLL that refers to a newer `osu.Game` than the one running.
 
-| Dependency | Pinned version |
+| Dependency | Compiled against |
 | --- | --- |
 | Stock lazer (`osu.Game.dll` / `osu!.dll`) | `2026.1005.1.0` |
 | .NET transport runtime | `10.0.12` |
 | Ruleset API | `2026.818.0` |
 | Harmony | `2.4.2` |
 
-A lazer update can require a new bridge. Managed contract/policy proofs do not
+The same DLL passes the contract proof and the headless stock-game proof on `2026.1005.1`,
+`2026.1215.0` (stable stream) and `2026.1222.0` (tachyon). A lazer update that renames a
+required member still needs a new DLL. Managed contract/policy proofs do not
 establish native GUI, real login/refresh/gameplay/logout or shared Realm-schema
 compatibility. See the [current integration record](https://github.com/Illyavrs/Illyaverse/blob/main/docs/current-integration-20261010.md)
 for evidence and deployment boundaries.
@@ -59,7 +75,7 @@ for evidence and deployment boundaries.
 ## Build from the parent checkout
 
 Use the complete Illyaverse checkout, PowerShell, .NET 10 SDK and an existing
-Windows x64 lazer installation matching the manifest. From the parent directory:
+Windows x64 lazer `2026.1005.1`, the build baseline. From the parent directory:
 
 ```powershell
 pwsh -File tools/transfiguration/build.ps1 -NativeRoot "<compatible-lazer-directory>"

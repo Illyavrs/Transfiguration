@@ -133,27 +133,16 @@ internal static class Program
             catch (TransfigurationStartupException) { require(true, "non-absolute or NUL POSIX path rejects"); continue; }
             throw new InvalidOperationException("FAIL auth-only POSIX path accepted");
         }
-        var windows = ClientProfile.Windows;
-        var linux = ClientProfile.Linux;
-        require(new[] { linux.GameSha256, linux.FrameworkSha256, linux.EntrySha256, linux.HttpSha256, linux.WebSocketsSha256 }
-            .Intersect(new[] { windows.GameSha256, windows.FrameworkSha256, windows.EntrySha256, windows.HttpSha256, windows.WebSocketsSha256 }).Count() == 0,
-            "Windows and Linux stock hashes are distinct pins");
+        // The manifests record what was tested. They no longer gate a launch, so only their shape matters.
         var repository = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
-        foreach (var (file, profile) in new[] { ("compatibility.json", windows), ("compatibility.linux-x64.json", linux) })
+        foreach (var (file, platform) in new[] { ("compatibility.json", "windows-x64"), ("compatibility.linux-x64.json", "linux-x64") })
         {
             using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(repository, file)));
             var assemblies = manifest.RootElement.GetProperty("assemblies");
-            string hash(string name) => assemblies.GetProperty(name).GetProperty("sha256").GetString()!;
-            require(manifest.RootElement.GetProperty("platform").GetString() == profile.Platform
-                && string.Equals(hash("osu.Game.dll"), profile.GameSha256, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(hash("osu.Framework.dll"), profile.FrameworkSha256, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(hash("osu!.dll"), profile.EntrySha256, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(hash("System.Net.Http.dll"), profile.HttpSha256, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(hash("System.Net.WebSockets.Client.dll"), profile.WebSocketsSha256, StringComparison.OrdinalIgnoreCase)
-                && assemblies.GetProperty("osu.Game.dll").GetProperty("version").GetString() == ClientProfile.GameVersion
-                && assemblies.GetProperty("osu.Framework.dll").GetProperty("version").GetString() == ClientProfile.FrameworkVersion
-                && assemblies.GetProperty("osu!.dll").GetProperty("version").GetString() == ClientProfile.EntryVersion,
-                "compiled " + profile.Platform + " pins equal " + file);
+            require(manifest.RootElement.GetProperty("platform").GetString() == platform
+                && new[] { "osu.Game.dll", "osu.Framework.dll", "osu!.dll", "System.Net.Http.dll", "System.Net.WebSockets.Client.dll" }
+                    .All(name => assemblies.GetProperty(name).GetProperty("sha256").GetString() is { Length: 64 } hash && hash.All(char.IsAsciiHexDigit)),
+                file + " records complete hashes of the tested build");
         }
     }
 

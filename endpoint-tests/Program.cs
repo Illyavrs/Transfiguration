@@ -25,6 +25,36 @@ internal static class Program
         throw new InvalidOperationException("endpoint_fixture_destination_not_blocked");
     }
 
+    private static void serverSetting()
+    {
+        var root = Directory.CreateTempSubdirectory("transfiguration-server-setting-").FullName;
+        try
+        {
+            var file = Path.Combine(root, ServerSetting.Filename);
+            require(ServerSetting.Read(root) is null, "a missing server file keeps the official server");
+            ServerSetting.Write(root, ServerSetting.Normalize(" play.example.test:8443 "));
+            require(ServerSetting.Read(root) == "https://play.example.test:8443", "a plain host name is stored as an HTTPS origin");
+            ServerSetting.Write(root, null);
+            require(ServerSetting.Read(root) is null && !File.Exists(file + ".tmp"), "a cleared server returns to the official one");
+            foreach (var line in new[] { "Server = play.example.test", "\uFEFF  server=https://play.example.test/  \r\n", "# Server = https://other.test\nServer = play.example.test" })
+            {
+                File.WriteAllText(file, line);
+                require(ServerSetting.Read(root) == "https://play.example.test", "a hand-written server line is accepted");
+            }
+            foreach (var value in new[] { "http://play.example.test", "https://osu.ppy.sh", "https://user@play.example.test", "https://play.example.test/api", "127.0.0.1", "localhost" })
+            {
+                File.WriteAllText(file, "Server = " + value);
+                try { ServerSetting.Read(root); require(false, "unsafe server"); }
+                catch (TransfigurationStartupException) { require(true, "an unsafe server address is refused"); }
+            }
+            File.WriteAllText(file, new string('a', 5000));
+            rejected(() => ServerSetting.Read(root), "server_endpoint_invalid", "an oversized server file is refused");
+            require(ServerSetting.LibraryRoot(Path.Combine(root, "rulesets", "bridge.dll")) == root, "the rulesets folder identifies the game data folder");
+            require(ServerSetting.LibraryRoot(Path.Combine(root, "elsewhere", "bridge.dll")) is null && ServerSetting.LibraryRoot("") is null, "a DLL outside a rulesets folder has no data folder");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     public static int Main()
     {
         var previous = Environment.GetEnvironmentVariable(NetworkPolicy.EndpointEnvironmentName);
@@ -37,6 +67,7 @@ internal static class Program
             Console.WriteLine($"PASS {checks} source-linked fixture audio policy checks; no client, player data or network operations");
             return 0;
 #else
+            serverSetting();
             foreach (var (supplied, expected, port) in new (string, string, int)[]
             {
                 ("https://illya.test", "https://illya.test", 443),

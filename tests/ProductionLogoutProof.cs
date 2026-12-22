@@ -14,7 +14,7 @@ public static class ProductionLogoutProof
 
     public static int Run(string productionPath, string nativeDirectory, string boundReceipt)
     {
-        if (Environment.Version != new Version(10, 0, 12)) throw new InvalidOperationException("Owned .NET 10.0.12 required");
+        if (Environment.Version.Major != 10) throw new InvalidOperationException("A .NET 10 runtime is required");
         var nativeRoot = Path.GetFullPath(nativeDirectory);
         using var receipt = JsonDocument.Parse(File.ReadAllText(boundReceipt));
         var bound = receipt.RootElement.GetProperty("frozen_inputs").EnumerateArray()

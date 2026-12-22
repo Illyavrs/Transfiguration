@@ -15,7 +15,7 @@ internal static class ProductionWelcomeProof
 
     internal static int Run(string productionPath, string nativeDirectory, string boundReceipt)
     {
-        if (Environment.Version != new Version(10, 0, 12)) throw new InvalidOperationException("Verified .NET 10.0.12 required");
+        if (Environment.Version.Major != 10) throw new InvalidOperationException("A .NET 10 runtime is required");
         if (!Path.IsPathFullyQualified(productionPath) || !Path.IsPathFullyQualified(nativeDirectory)
             || !Path.IsPathFullyQualified(boundReceipt)) throw new ArgumentException("Absolute bound proof paths required");
         var nativeRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(nativeDirectory));
@@ -65,10 +65,12 @@ internal static class ProductionWelcomeProof
             var operand = instructionType.GetField("operand")!;
             MethodBase[] called(MethodBase target) => ((IEnumerable)getInstructions.Invoke(null, [target, null])!).Cast<object>()
                 .Select(instruction => operand.GetValue(instruction)).OfType<MethodBase>().ToArray();
-            require(called(method(guard, "verifyContracts")).Count(calledMethod => Equals(calledMethod, method(welcome, "VerifyContracts"))) == 1,
-                "full bootstrap verifies welcome metadata before installing client guards");
-            require(called(method(guard, "installClientGuards")).Count(calledMethod => Equals(calledMethod, method(welcome, "Install"))) == 1,
-                "client guards register the welcome observer exactly once");
+            // The welcome is an optional feature: one guard step verifies its metadata, then installs it.
+            var installers = guard.GetMethods(statics | BindingFlags.DeclaredOnly).Concat(guard.GetNestedTypes(BindingFlags.NonPublic).SelectMany(nested => nested.GetMethods(instances | statics | BindingFlags.DeclaredOnly)))
+                .Where(candidate => candidate.GetMethodBody() is not null && called(candidate).Contains(method(welcome, "Install"))).ToArray();
+            require(installers.Length == 1, "client guards register the welcome observer exactly once");
+            var steps = called(installers[0]).Where(calledMethod => calledMethod.DeclaringType == welcome).ToArray();
+            require(steps.SequenceEqual([method(welcome, "VerifyContracts"), method(welcome, "Install")]), "welcome metadata is verified before the observer is installed");
             require(!called(method(welcome, "Install")).Any(calledMethod => calledMethod.Name == "Add"),
                 "welcome registration does not append another entry to native patch target accounting");
             require(called(method(logout, "ExplicitLogout")).Count(calledMethod => Equals(calledMethod, method(welcome, "ExplicitLogout"))) == 1,

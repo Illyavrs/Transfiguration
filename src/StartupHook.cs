@@ -10,7 +10,7 @@ internal static class StartupHook
         Illyaverse.Transfiguration.SafeStartupDiagnostic.Begin();
         try
         {
-            AssemblyLoadContext.Default.Resolving += resolveEmbeddedHarmony;
+            ResolveEmbeddedHarmony();
             initializeGuard();
         }
         catch (Exception exception)
@@ -21,6 +21,8 @@ internal static class StartupHook
             throw;
         }
     }
+
+    internal static void ResolveEmbeddedHarmony() => AssemblyLoadContext.Default.Resolving += resolveEmbeddedHarmony;
 
     private static Assembly? resolveEmbeddedHarmony(AssemblyLoadContext context, AssemblyName name)
     {

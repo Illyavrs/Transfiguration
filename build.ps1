@@ -4,11 +4,12 @@ Set-StrictMode -Version Latest
 
 $bridgeRoot = $PSScriptRoot
 $bridgeNative = [IO.Path]::GetFullPath($NativeRoot)
+# Players may run any later release; only the compile-time reference is pinned.
 $bridgeManifest = Get-Content -LiteralPath (Join-Path $bridgeRoot 'compatibility.json') -Raw | ConvertFrom-Json
 foreach ($assembly in $bridgeManifest.assemblies.PSObject.Properties) {
     $assemblyPath = Join-Path $bridgeNative $assembly.Name
     if (!(Test-Path -LiteralPath $assemblyPath -PathType Leaf)) { throw "Missing tested client assembly: $($assembly.Name)" }
-    if ((Get-FileHash -LiteralPath $assemblyPath -Algorithm SHA256).Hash -ne $assembly.Value.sha256) { throw "Untested client assembly: $($assembly.Name). Update the small bridge compatibility gate after its proofs pass." }
+    if ((Get-FileHash -LiteralPath $assemblyPath -Algorithm SHA256).Hash -ne $assembly.Value.sha256) { throw "$($assembly.Name) is not the build baseline (lazer $($bridgeManifest.assemblies.'osu.Game.dll'.version)). Compile against the oldest supported client: a DLL compiled against a newer one does not load in older ones. Newer clients are checked with test.ps1 -NewerNativeRoot." }
 }
 & dotnet build (Join-Path $bridgeRoot 'Transfiguration.csproj') -c Release '-p:Fixture=false' "-p:NativeRoot=$bridgeNative" --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Transfiguration compilation failed' }

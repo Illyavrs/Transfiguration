@@ -1,6 +1,7 @@
 #!/bin/sh
 # Linux x64 counterpart of build.ps1 (lazer only). Compiles the bridge against an extracted
-# osu!lazer AppImage (its usr/bin directory) after checking every pinned assembly hash.
+# osu!lazer AppImage (its usr/bin directory) after checking every pinned assembly hash. Only this
+# compile-time reference is pinned; players may run later releases.
 #
 #   build.sh <native-root>
 #
@@ -27,7 +28,7 @@ ARTIFACT=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.ar
 echo "$PINS" | while IFS=' ' read -r name expected; do
     [ -f "$NATIVE/$name" ] || { echo "Missing tested client assembly: $name" >&2; exit 1; }
     actual=$(sha256sum "$NATIVE/$name" | cut -d' ' -f1)
-    [ "$actual" = "$expected" ] || { echo "Untested client assembly: $name. Update the small bridge compatibility gate after its proofs pass." >&2; exit 1; }
+    [ "$actual" = "$expected" ] || { echo "$name is not the build baseline. Compile against the oldest supported client: a DLL compiled against a newer one does not load in older ones." >&2; exit 1; }
 done
 
 dotnet build "$BRIDGE_ROOT/Transfiguration.csproj" -c Release -p:Fixture=false "-p:NativeRoot=$NATIVE" --nologo \

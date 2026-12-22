@@ -16,7 +16,7 @@ internal static class ProductionRelaxProof
 
     internal static int Run(string productionPath, string nativeDirectory, string boundReceipt)
     {
-        if (Environment.Version != new Version(10, 0, 12)) throw new InvalidOperationException("Verified .NET 10.0.12 required");
+        if (Environment.Version.Major != 10) throw new InvalidOperationException("A .NET 10 runtime is required");
         if (!Path.IsPathFullyQualified(productionPath) || !Path.IsPathFullyQualified(nativeDirectory)
             || !Path.IsPathFullyQualified(boundReceipt)) throw new ArgumentException("Absolute bound proof paths required");
         var nativeRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(nativeDirectory));
@@ -49,8 +49,7 @@ internal static class ProductionRelaxProof
         {
             var game = AssemblyLoadContext.Default.LoadFromAssemblyPath(bound["osu.Game"].Path);
             var framework = AssemblyLoadContext.Default.LoadFromAssemblyPath(bound["osu.Framework"].Path);
-            require(game.GetName().Version == new Version(2026, 1005, 1, 0)
-                && framework.GetName().Version == new Version(2026, 1005, 0, 0), "pinned tachyon game and framework versions match");
+            require(game.GetName().Version >= new Version(2026, 1005, 1, 0), "the client is not older than the first supported release");
             var policy = bridge.GetType("Illyaverse.Transfiguration.NetworkPolicy", true)!;
             method(policy, "Initialize").Invoke(null, null);
             var endpoint = (string)policy.GetProperty("Website", statics)!.GetValue(null)!;
